@@ -44,6 +44,8 @@
 #include "player/sndfile.h"
 #include "player/snd_fm.h"
 #include "player/snd_gm.h"
+#include "steroid.h"
+#include "steroid_dsp.h"
 
 // Default audio configuration
 
@@ -518,6 +520,12 @@ static int song_keydown_ex(int samp, int ins, int note, int vol, int chan, int e
 	// hm
 	SCHISM_RUNTIME_ASSERT(chan_internal < MAX_CHANNELS, "This is surely a bug");
 
+	if (NOTE_IS_NOTE(note) && samp > 0 && samp < MAX_SAMPLES
+		&& (current_song->flags & (SONG_PAUSED | SONG_ENDREACHED))
+		&& steroid_fx_pitch_active(&current_song->samples[samp])) {
+		stretch_buf_unref(steroid_pitch_render_sync(current_song, (uint32_t)samp));
+	}
+
 	song_lock_audio();
 
 	c = current_song->voices + chan_internal;
@@ -627,6 +635,10 @@ static int song_keydown_ex(int samp, int ins, int note, int vol, int chan, int e
 
 		// csf_note_change copies stuff from c->ptr_sample as long as c->length is zero
 		// and if period != 0 (ie. sample not playing at a stupid rate)
+		if (c->stretch_buf) {
+			stretch_buf_unref(c->stretch_buf);
+			c->stretch_buf = NULL;
+		}
 		c->ptr_sample = s;
 		c->length = 0;
 		// ... but it doesn't copy the volumes, for somewhat obvious reasons.

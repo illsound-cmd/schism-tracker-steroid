@@ -138,6 +138,9 @@ noinst_HEADERS = \
 	include/slurp.h			\
 	include/song.h			\
 	include/str.h           \
+	include/steroid.h		\
+	include/steroid_dsp.h		\
+	include/steroid_ui.h		\
 	include/mt.h       \
 	include/timer.h         \
 	include/test-assertions.h  \
@@ -659,6 +662,8 @@ schismtracker_SOURCES = \
 	player/snd_fm.c			\
 	player/snd_gm.c			\
 	player/sndmix.c			\
+	player/steroid_dsp.c		\
+	player/stretch_dsp.c		\
 	player/tables.c			\
 	schism/auto/schismico_hires.c \
 	schism/auto/schismico.c \
@@ -717,6 +722,9 @@ schismtracker_SOURCES = \
 	schism/slurp.c			\
 	schism/status.c			\
 	schism/str.c             \
+	schism/steroid_input.c		\
+	schism/steroid_io.c		\
+	schism/steroid_ui.c		\
 	schism/timer.c          \
 	schism/util.c			\
 	schism/version.c		\
@@ -764,7 +772,7 @@ component_cflags = $(cflags_alsa) $(cflags_oss) \
 	$(cflags_version) $(cflags_win32) $(cflags_wii) \
 	$(cflags_macosx) $(cflags_flac) $(cflags_jack) \
 	$(cflags_wiiu) $(cflags_macos) $(cflags_os2) \
-	$(cflags_xbox) $(UTF8PROC_CFLAGS) $(cflags_avformat) \
+	$(cflags_xbox) $(UTF8PROC_CFLAGS) $(RUBBERBAND_CFLAGS) $(cflags_avformat) \
 	$(cflags_asio) $(cflags_zlib) $(cflags_bzip2) \
 	$(cflags_lzma) $(cflags_zstd)
 schismtracker_CPPFLAGS = -I$(srcdir)/include -I. $(cppflags_wii) $(cppflags_wiiu)
@@ -776,7 +784,7 @@ schismtracker_LDADD = $(LIBM) $(libs_sdl3) \
 	$(libs_x11) $(libs_wii) $(libs_wiiu) \
 	$(libs_jack) $(libs_macosx) $(lib_asound) \
 	$(lib_win32) $(libs_network) $(libs_flac) \
-	$(lib_mediafoundation) $(UTF8PROC_LIBS) \
+	$(lib_mediafoundation) $(UTF8PROC_LIBS) $(RUBBERBAND_LIBS) \
 	$(lib_gstreamer) \
 	$(libs_sdl2) $(libs_sdl12) $(libs_macos) \
 	$(libs_os2) $(libs_xbox) $(libs_avformat) \
@@ -813,7 +821,8 @@ schismtrackertest_SOURCES = \
 	test/cases/util.c			\
 	test/cases/video.c			\
 	test/cases/version.c		\
-	test/cases/charset.c
+	test/cases/charset.c		\
+	test/cases/steroid.c
 
 # err, this is flaky, but okay for now i guess
 mains =									\

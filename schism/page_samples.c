@@ -38,18 +38,34 @@
 #include "mem.h"
 #include "str.h"
 #include "fakemem.h"
+#include "steroid.h"
+#include "steroid_dsp.h"
+#include "steroid_ui.h"
 
 /* --------------------------------------------------------------------- */
 /* static in my attic */
 static struct vgamem_overlay sample_image = {
-	55,26,76,29,
+	61, 13, 77, 23,
 	NULL, 0, 0, 0,
 };
 
 static int dialog_f1_hack = 0;
 
-static struct widget widgets_samplelist[20];
-static const int vibrato_waveforms[] = { 15, 16, 17, 18, -1 };
+enum {
+	WIDGET_LIST = 0,
+	WIDGET_FILENAME = 1,
+	WIDGET_SPEED = 2,
+	WIDGET_LOOP = 3,
+	WIDGET_LOOPBEG = 4,
+	WIDGET_LOOPEND = 5,
+	WIDGET_SUSLOOP = 6,
+	WIDGET_SUSLBEG = 7,
+	WIDGET_SUSLEND = 8,
+	WIDGET_STEROID_RACK = 9,
+	SAMPLE_LIST_NUM_WIDGETS = 10,
+};
+
+static struct widget widgets_samplelist[SAMPLE_LIST_NUM_WIDGETS];
 
 static int top_sample = 1;
 static int current_sample = 1;
@@ -152,6 +168,7 @@ void sample_set(int n)
 		return;
 
 	current_sample = new_sample;
+	steroid_ui_reset();
 	sample_list_reposition();
 
 	/* update_current_instrument(); */
@@ -239,50 +256,17 @@ static void sample_list_predraw_hook(void)
 	has_data = (sample->data != NULL);
 
 	/* set all the values to the current sample */
+	widgets_samplelist[WIDGET_FILENAME].d.textentry.text = sample->filename;
+	widgets_samplelist[WIDGET_SPEED].d.numentry.value = sample->c5speed;
 
-	/* default volume
-	modplug hack here: sample volume has 4x the resolution...
-	can't deal with this in song.cc (easily) without changing the actual volume of the sample. */
-	widgets_samplelist[1].d.thumbbar.value = sample->volume / 4;
-
-	/* global volume */
-	widgets_samplelist[2].d.thumbbar.value = sample->global_volume;
-	widgets_samplelist[2].d.thumbbar.text_at_min = (sample->flags & CHN_MUTE) ? "  Muted  " : NULL;
-
-	/* default pan (another modplug hack) */
-	widgets_samplelist[3].d.toggle.state = (sample->flags & CHN_PANNING);
-	widgets_samplelist[4].d.thumbbar.value = sample->panning / 4;
-
-	widgets_samplelist[5].d.thumbbar.value = sample->vib_speed;
-	widgets_samplelist[6].d.thumbbar.value = sample->vib_depth;
-	widgets_samplelist[7].d.textentry.text = sample->filename;
-	widgets_samplelist[8].d.numentry.value = sample->c5speed;
-
-	widgets_samplelist[9].d.menutoggle.state =
+	widgets_samplelist[WIDGET_LOOP].d.menutoggle.state =
 		(sample->flags & CHN_LOOP ? (sample->flags & CHN_PINGPONGLOOP ? 2 : 1) : 0);
-	widgets_samplelist[10].d.numentry.value = sample->loop_start;
-	widgets_samplelist[11].d.numentry.value = sample->loop_end;
-	widgets_samplelist[12].d.menutoggle.state =
+	widgets_samplelist[WIDGET_LOOPBEG].d.numentry.value = sample->loop_start;
+	widgets_samplelist[WIDGET_LOOPEND].d.numentry.value = sample->loop_end;
+	widgets_samplelist[WIDGET_SUSLOOP].d.menutoggle.state =
 		(sample->flags & CHN_SUSTAINLOOP ? (sample->flags & CHN_PINGPONGSUSTAIN ? 2 : 1) : 0);
-	widgets_samplelist[13].d.numentry.value = sample->sustain_start;
-	widgets_samplelist[14].d.numentry.value = sample->sustain_end;
-
-	switch (sample->vib_type) {
-	case VIB_SINE:
-		widget_togglebutton_set(widgets_samplelist, 15, 0);
-		break;
-	case VIB_RAMP_DOWN:
-		widget_togglebutton_set(widgets_samplelist, 16, 0);
-		break;
-	case VIB_SQUARE:
-		widget_togglebutton_set(widgets_samplelist, 17, 0);
-		break;
-	case VIB_RANDOM:
-		widget_togglebutton_set(widgets_samplelist, 18, 0);
-		break;
-	}
-
-	widgets_samplelist[19].d.thumbbar.value = sample->vib_rate;
+	widgets_samplelist[WIDGET_SUSLBEG].d.numentry.value = sample->sustain_start;
+	widgets_samplelist[WIDGET_SUSLEND].d.numentry.value = sample->sustain_end;
 
 	if (has_data) {
 		snprintf(buf, sizeof(buf), "%d bit%s",
@@ -291,9 +275,9 @@ static void sample_list_predraw_hook(void)
 	} else {
 		strcpy(buf, "No sample");
 	}
-	draw_text_len(buf, 13, 64, 22, 2, 0);
+	draw_text_len(buf, 13, 46, 22, 2, 0);
 
-	draw_text_len(str_from_num(0, sample->length, buf), 13, 64, 23, 2, 0);
+	draw_text_len(str_from_num(0, sample->length, buf), 13, 46, 23, 2, 0);
 
 	draw_sample_data(&sample_image, sample);
 }
@@ -391,6 +375,9 @@ static int sample_list_handle_text_input_on_list(const char *text)
 	uint8_t *dos;
 	int success;
 	size_t i;
+
+	if (steroid_ui_get_state()->edit_field != STEROID_EDIT_NONE)
+		return 1;
 
 	if (sample_list_cursor_pos >= 25)
 		return 0;
@@ -641,6 +628,7 @@ static void do_quality_toggle(SCHISM_UNUSED void *data)
 static void do_delete_sample(SCHISM_UNUSED void *data)
 {
 	song_clear_sample(current_sample);
+	steroid_ui_reset();
 	memused_songchanged();
 	status.flags |= (NEED_UPDATE | SONG_NEEDS_SAVE);
 }
@@ -1676,6 +1664,8 @@ static void sample_list_handle_key(struct key_event * k)
 			sample->c5speed = calc_halftone(sample->c5speed, 1);
 			status.flags |= SONG_NEEDS_SAVE;
 		}
+		if ((k->mod & (SCHISM_KEYMOD_ALT | SCHISM_KEYMOD_CTRL)) && steroid_fx_pitch_active(sample))
+			steroid_pitch_request(current_song, current_sample);
 		status.flags |= NEED_UPDATE;
 		return;
 	case SCHISM_KEYSYM_MINUS:
@@ -1688,6 +1678,8 @@ static void sample_list_handle_key(struct key_event * k)
 			sample->c5speed = calc_halftone(sample->c5speed, -1);
 			status.flags |= SONG_NEEDS_SAVE;
 		}
+		if ((k->mod & (SCHISM_KEYMOD_ALT | SCHISM_KEYMOD_CTRL)) && steroid_fx_pitch_active(sample))
+			steroid_pitch_request(current_song, current_sample);
 		status.flags |= NEED_UPDATE;
 		return;
 
@@ -1773,46 +1765,24 @@ static void sample_list_draw_const(void)
 	int n;
 
 	draw_box(4, 12, 35, 48, BOX_THICK | BOX_INNER | BOX_INSET);
-	draw_box(63, 12, 77, 24, BOX_THICK | BOX_INNER | BOX_INSET);
+	draw_box(45, 12, 59, 24, BOX_THICK | BOX_INNER | BOX_INSET);
+	draw_box(60, 12, 78, 24, BOX_THICK | BOX_INNER | BOX_INSET);
 
-	draw_box(36, 12, 53, 18, BOX_THIN | BOX_INNER | BOX_INSET);
-	draw_box(37, 15, 47, 17, BOX_THIN | BOX_INNER | BOX_INSET);
-	draw_box(36, 19, 53, 25, BOX_THIN | BOX_INNER | BOX_INSET);
-	draw_box(37, 22, 47, 24, BOX_THIN | BOX_INNER | BOX_INSET);
-	draw_box(36, 26, 53, 33, BOX_THIN | BOX_INNER | BOX_INSET);
-	draw_box(37, 29, 47, 32, BOX_THIN | BOX_INNER | BOX_INSET);
-	draw_box(36, 35, 53, 41, BOX_THIN | BOX_INNER | BOX_INSET);
-	draw_box(37, 38, 47, 40, BOX_THIN | BOX_INNER | BOX_INSET);
-	draw_box(36, 42, 53, 48, BOX_THIN | BOX_INNER | BOX_INSET);
-	draw_box(37, 45, 47, 47, BOX_THIN | BOX_INNER | BOX_INSET);
-	draw_box(54, 25, 77, 30, BOX_THIN | BOX_INNER | BOX_INSET);
-	draw_box(54, 31, 77, 41, BOX_THIN | BOX_INNER | BOX_INSET);
-	draw_box(54, 42, 77, 48, BOX_THIN | BOX_INNER | BOX_INSET);
-	draw_box(55, 45, 72, 47, BOX_THIN | BOX_INNER | BOX_INSET);
+	draw_fill_chars(46, 13, 58, 23, DEFAULT_FG, 0);
 
-	draw_fill_chars(41, 30, 46, 30, DEFAULT_FG, 0);
-	draw_fill_chars(64, 13, 76, 23, DEFAULT_FG, 0);
-
-	draw_text("Default Volume", 38, 14, 0, 2);
-	draw_text("Global Volume", 38, 21, 0, 2);
-	draw_text("Default Pan", 39, 28, 0, 2);
-	draw_text("Vibrato Speed", 38, 37, 0, 2);
-	draw_text("Vibrato Depth", 38, 44, 0, 2);
-	draw_text("Filename", 55, 13, 0, 2);
-	draw_text("Speed", 58, 14, 0, 2);
-	draw_text("Loop", 59, 15, 0, 2);
-	draw_text("LoopBeg", 56, 16, 0, 2);
-	draw_text("LoopEnd", 56, 17, 0, 2);
-	draw_text("SusLoop", 56, 18, 0, 2);
-	draw_text("SusLBeg", 56, 19, 0, 2);
-	draw_text("SusLEnd", 56, 20, 0, 2);
-	draw_text("Quality", 56, 22, 0, 2);
-	draw_text("Length", 57, 23, 0, 2);
-	draw_text("Vibrato Waveform", 58, 33, 0, 2);
-	draw_text("Vibrato Rate", 60, 44, 0, 2);
+	draw_text("Filename", 37, 13, 0, 2);
+	draw_text("Speed", 40, 14, 0, 2);
+	draw_text("Loop", 41, 15, 0, 2);
+	draw_text("LoopBeg", 38, 16, 0, 2);
+	draw_text("LoopEnd", 38, 17, 0, 2);
+	draw_text("SusLoop", 38, 18, 0, 2);
+	draw_text("SusLBeg", 38, 19, 0, 2);
+	draw_text("SusLEnd", 38, 20, 0, 2);
+	draw_text("Quality", 38, 22, 0, 2);
+	draw_text("Length", 39, 23, 0, 2);
 
 	for (n = 0; n < 13; n++)
-		draw_char(154, 64 + n, 21, 3, 0);
+		draw_char(154, 46 + n, 21, 3, 0);
 }
 
 /* --------------------------------------------------------------------- */
@@ -1829,12 +1799,12 @@ static void update_sample_loop_flags(void)
 
 	/* these switch statements fall through */
 	sample->flags &= ~(CHN_LOOP | CHN_PINGPONGLOOP | CHN_SUSTAINLOOP | CHN_PINGPONGSUSTAIN);
-	switch (widgets_samplelist[9].d.menutoggle.state) {
+	switch (widgets_samplelist[WIDGET_LOOP].d.menutoggle.state) {
 	case 2: sample->flags |= CHN_PINGPONGLOOP; SCHISM_FALLTHROUGH;
 	case 1: sample->flags |= CHN_LOOP;
 	}
 
-	switch (widgets_samplelist[12].d.menutoggle.state) {
+	switch (widgets_samplelist[WIDGET_SUSLOOP].d.menutoggle.state) {
 	case 2: sample->flags |= CHN_PINGPONGSUSTAIN; SCHISM_FALLTHROUGH;
 	case 1: sample->flags |= CHN_SUSTAINLOOP;
 	}
@@ -1899,15 +1869,15 @@ static void update_sample_loop_points(void)
 
 	update_sample_loop_points_impl(&sample->loop_start,
 		&sample->loop_end,
-		&widgets_samplelist[9].d.menutoggle.state,
-		&widgets_samplelist[10].d.numentry.value,
-		&widgets_samplelist[11].d.numentry.value,
+		&widgets_samplelist[WIDGET_LOOP].d.menutoggle.state,
+		&widgets_samplelist[WIDGET_LOOPBEG].d.numentry.value,
+		&widgets_samplelist[WIDGET_LOOPEND].d.numentry.value,
 		&flags_changed, sample->length);
 	update_sample_loop_points_impl(&sample->sustain_start,
 		&sample->sustain_end,
-		&widgets_samplelist[12].d.menutoggle.state,
-		&widgets_samplelist[13].d.numentry.value,
-		&widgets_samplelist[14].d.numentry.value,
+		&widgets_samplelist[WIDGET_SUSLOOP].d.menutoggle.state,
+		&widgets_samplelist[WIDGET_SUSLBEG].d.numentry.value,
+		&widgets_samplelist[WIDGET_SUSLEND].d.numentry.value,
 		&flags_changed, sample->length);
 
 	if (flags_changed)
@@ -1922,38 +1892,6 @@ static void update_sample_loop_points(void)
 
 /* --------------------------------------------------------------------- */
 
-static void update_values_in_song(void)
-{
-	song_sample_t *sample;
-
-	song_lock_audio();
-
-	sample = song_get_sample(current_sample);
-
-	/* a few more modplug hacks here... */
-	sample->volume = widgets_samplelist[1].d.thumbbar.value * 4;
-	sample->global_volume = widgets_samplelist[2].d.thumbbar.value;
-
-	if (widgets_samplelist[3].d.toggle.state)
-		sample->flags |= CHN_PANNING;
-	else
-		sample->flags &= ~CHN_PANNING;
-	sample->vib_speed = widgets_samplelist[5].d.thumbbar.value;
-	sample->vib_depth = widgets_samplelist[6].d.thumbbar.value;
-
-	sample->vib_type =
-		(widgets_samplelist[15].d.togglebutton.state) ? VIB_SINE
-		: (widgets_samplelist[16].d.togglebutton.state) ? VIB_RAMP_DOWN
-		: (widgets_samplelist[17].d.togglebutton.state) ? VIB_SQUARE
-		: VIB_RANDOM;
-
-	sample->vib_rate = widgets_samplelist[19].d.thumbbar.value;
-
-	song_unlock_audio();
-
-	status.flags |= SONG_NEEDS_SAVE;
-}
-
 static void update_sample_speed(void)
 {
 	song_sample_t *sample;
@@ -1962,34 +1900,34 @@ static void update_sample_speed(void)
 
 	song_lock_audio();
 
-	sample->c5speed = widgets_samplelist[8].d.numentry.value;
+	sample->c5speed = widgets_samplelist[WIDGET_SPEED].d.numentry.value;
 
 	song_unlock_audio();
+
+	if (steroid_fx_pitch_active(sample))
+		steroid_pitch_request(current_song, current_sample);
 
 	status.flags |= NEED_UPDATE | SONG_NEEDS_SAVE;
-}
-
-static void update_panning(void)
-{
-	song_sample_t *sample;
-
-	song_lock_audio();
-
-	sample = song_get_sample(current_sample);
-
-	sample->flags |= CHN_PANNING;
-	sample->panning = widgets_samplelist[4].d.thumbbar.value * 4;
-
-	song_unlock_audio();
-
-	widgets_samplelist[3].d.toggle.state = 1;
-
-	status.flags |= SONG_NEEDS_SAVE;
 }
 
 static void update_filename(void)
 {
 	status.flags |= SONG_NEEDS_SAVE;
+}
+
+static void steroid_rack_draw(void)
+{
+	steroid_ui_draw_rack(current_sample);
+}
+
+static int steroid_rack_handle_key(SCHISM_UNUSED struct key_event *k)
+{
+	return 0;
+}
+
+static int sample_list_pre_handle_key(struct key_event *k)
+{
+	return steroid_ui_handle_key(k, current_sample);
 }
 
 /* --------------------------------------------------------------------- */
@@ -2039,56 +1977,51 @@ void sample_list_load_page(struct page *page)
 	page->title = "Sample List (F3)";
 	page->draw_const = sample_list_draw_const;
 	page->predraw_hook = sample_list_predraw_hook;
+	page->pre_handle_key = sample_list_pre_handle_key;
 	page->handle_key = sample_list_handle_key;
 	page->set_page = sample_list_reposition;
-	page->total_widgets = 20;
+	page->total_widgets = SAMPLE_LIST_NUM_WIDGETS;
 	page->widgets = widgets_samplelist;
 	page->help_index = HELP_SAMPLE_LIST;
 
 	/* 0 = sample list */
-	widget_create_other(widgets_samplelist + 0, 1, sample_list_handle_key_on_list,
+	widget_create_other(widgets_samplelist + WIDGET_LIST, WIDGET_FILENAME, sample_list_handle_key_on_list,
 		sample_list_handle_text_input_on_list, sample_list_draw_list);
 	_fix_accept_text();
 
-	widgets_samplelist[0].x = 5;
-	widgets_samplelist[0].y = 13;
-	widgets_samplelist[0].width = 30;
-	widgets_samplelist[0].height = 35;
+	widgets_samplelist[WIDGET_LIST].x = 5;
+	widgets_samplelist[WIDGET_LIST].y = 13;
+	widgets_samplelist[WIDGET_LIST].width = 30;
+	widgets_samplelist[WIDGET_LIST].height = 35;
 
-	/* 1 -> 6 = middle column */
-	widget_create_thumbbar(widgets_samplelist + 1, 38, 16, 9, 1, 2, 7, update_values_in_song, 0, 64);
-	widget_create_thumbbar(widgets_samplelist + 2, 38, 23, 9, 1, 3, 7, update_values_in_song, 0, 64);
-	widget_create_toggle(widgets_samplelist + 3, 38, 30, 2, 4, 0, 7, 7, update_values_in_song);
-	widget_create_thumbbar(widgets_samplelist + 4, 38, 31, 9, 3, 5, 7, update_panning, 0, 64);
-	widget_create_thumbbar(widgets_samplelist + 5, 38, 39, 9, 4, 6, 15, update_values_in_song, 0, 64);
-	widget_create_thumbbar(widgets_samplelist + 6, 38, 46, 9, 5, 6, 19, update_values_in_song, 0, 32);
-	/* 7 -> 14 = top right box */
-	widget_create_textentry(widgets_samplelist + 7, 64, 13, 13, 7, 8, 0, update_filename, NULL, 12);
-	widget_create_numentry(widgets_samplelist + 8, 64, 14, 7, 7, 9, 0,
+	/* 1 -> 8 = top right info box */
+	widget_create_textentry(widgets_samplelist + WIDGET_FILENAME, 46, 13, 13,
+			WIDGET_FILENAME, WIDGET_SPEED, WIDGET_LIST, update_filename, NULL, 12);
+	widget_create_numentry(widgets_samplelist + WIDGET_SPEED, 46, 14, 7,
+			WIDGET_FILENAME, WIDGET_LOOP, WIDGET_LIST,
 			update_sample_speed, 0, 9999999, &sample_numentry_cursor_pos);
-	widget_create_menutoggle(widgets_samplelist + 9, 64, 15, 8, 10, 1, 0, 0,
-			  update_sample_loop_flags, loop_states);
-	widget_create_numentry(widgets_samplelist + 10, 64, 16, 7, 9, 11, 0,
+	widget_create_menutoggle(widgets_samplelist + WIDGET_LOOP, 46, 15,
+			WIDGET_SPEED, WIDGET_LOOPBEG, WIDGET_LIST, WIDGET_LIST, WIDGET_LIST,
+			update_sample_loop_flags, loop_states);
+	widget_create_numentry(widgets_samplelist + WIDGET_LOOPBEG, 46, 16, 7,
+			WIDGET_LOOP, WIDGET_LOOPEND, WIDGET_LIST,
 			update_sample_loop_points, 0, 9999999, &sample_numentry_cursor_pos);
-	widget_create_numentry(widgets_samplelist + 11, 64, 17, 7, 10, 12, 0,
+	widget_create_numentry(widgets_samplelist + WIDGET_LOOPEND, 46, 17, 7,
+			WIDGET_LOOPBEG, WIDGET_SUSLOOP, WIDGET_LIST,
 			update_sample_loop_points, 0, 9999999, &sample_numentry_cursor_pos);
-	widget_create_menutoggle(widgets_samplelist + 12, 64, 18, 11, 13, 1, 0, 0,
-			  update_sample_loop_flags, loop_states);
-	widget_create_numentry(widgets_samplelist + 13, 64, 19, 7, 12, 14, 0,
+	widget_create_menutoggle(widgets_samplelist + WIDGET_SUSLOOP, 46, 18,
+			WIDGET_LOOPEND, WIDGET_SUSLBEG, WIDGET_LIST, WIDGET_LIST, WIDGET_LIST,
+			update_sample_loop_flags, loop_states);
+	widget_create_numentry(widgets_samplelist + WIDGET_SUSLBEG, 46, 19, 7,
+			WIDGET_SUSLOOP, WIDGET_SUSLEND, WIDGET_LIST,
 			update_sample_loop_points, 0, 9999999, &sample_numentry_cursor_pos);
-	widget_create_numentry(widgets_samplelist + 14, 64, 20, 7, 13, 15, 0,
+	widget_create_numentry(widgets_samplelist + WIDGET_SUSLEND, 46, 20, 7,
+			WIDGET_SUSLBEG, WIDGET_SUSLEND, WIDGET_LIST,
 			update_sample_loop_points, 0, 9999999, &sample_numentry_cursor_pos);
-	/* 15 -> 18 = vibrato waveforms */
-	widget_create_togglebutton(widgets_samplelist + 15, 57, 36, 6, 14, 17, 5,
-			    16, 16, update_values_in_song, "\xb9\xba", 3, vibrato_waveforms);
-	widget_create_togglebutton(widgets_samplelist + 16, 67, 36, 6, 14, 18, 15,
-			    0, 0, update_values_in_song, "\xbd\xbe", 3, vibrato_waveforms);
-	widget_create_togglebutton(widgets_samplelist + 17, 57, 39, 6, 15, 19, 5,
-			    18, 18, update_values_in_song, "\xbb\xbc", 3, vibrato_waveforms);
-	widget_create_togglebutton(widgets_samplelist + 18, 67, 39, 6, 16, 19, 17,
-			    0, 0, update_values_in_song, "Random", 1, vibrato_waveforms);
-	/* 19 = vibrato rate */
-	widget_create_thumbbar(widgets_samplelist + 19, 56, 46, 16, 17, 19, 0, update_values_in_song, 0, 255);
+
+	/* 9 = Steroid lower-right DSP rack overlay (never steals focus: x/y/width stay -1) */
+	widget_create_other(widgets_samplelist + WIDGET_STEROID_RACK, WIDGET_LIST,
+			steroid_rack_handle_key, NULL, steroid_rack_draw);
 
 	/* count how many formats there really are */
 	num_save_formats = 0;

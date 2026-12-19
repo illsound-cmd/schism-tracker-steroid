@@ -44,6 +44,9 @@
 
 #include "midi.h"
 #include "disko.h"
+#include "steroid.h"
+#include "steroid_dsp.h"
+#include "steroid_ui.h"
 
 // ------------------------------------------------------------------------
 
@@ -126,6 +129,10 @@ void song_new(int flags)
 		song_set_filename(NULL);
 		status.flags &= ~SONG_NEEDS_SAVE;
 
+		steroid_dsp_pool_reset(current_song->steroid_dsp);
+		steroid_ui_reset();
+		stretch_engine_clear_cache();
+
 		for (i = 0; i < MAX_PATTERNS; i++) {
 			if (current_song->patterns[i]) {
 				csf_free_pattern(current_song->patterns[i]);
@@ -136,12 +143,18 @@ void song_new(int flags)
 		}
 	}
 	if ((flags & KEEP_SAMPLES) == 0) {
+		stretch_engine_clear_cache();
+		steroid_dsp_pool_reset(current_song->steroid_dsp);
+		steroid_ui_reset();
 		for (i = 1; i < MAX_SAMPLES; i++) {
 			if (current_song->samples[i].data) {
 				csf_free_sample(current_song->samples[i].data);
 			}
 		}
 		memset(current_song->samples, 0, sizeof(current_song->samples));
+		for (i = 0; i <= MAX_SAMPLES; i++) {
+			steroid_fx_init_defaults(&current_song->samples[i].steroid_fx);
+		}
 		for (i = 1; i < MAX_SAMPLES; i++) {
 			current_song->samples[i].c5speed = 8363;
 			current_song->samples[i].volume = 64 * 4;
@@ -224,6 +237,9 @@ song_t *song_create_load(const char *file)
 		return NULL;
 
 	song_t *newsong = csf_allocate();
+
+	for (size_t i = 0; i < ARRAY_SIZE(newsong->samples); i++)
+		steroid_fx_init_defaults(&newsong->samples[i].steroid_fx);
 
 	if (current_song) {
 		newsong->mix_flags = current_song->mix_flags;
@@ -314,6 +330,11 @@ int song_load_unchecked(const char *file)
 	song_stop_unlocked(0);
 	song_init_modplug();
 	song_unlock_audio();
+
+	stretch_engine_clear_cache();
+	steroid_dsp_pool_reset(current_song->steroid_dsp);
+	steroid_ui_reset();
+	steroid_pitch_prewarm_song(current_song);
 
 	if (was_playing && (status.flags & PLAY_AFTER_LOAD))
 		song_start();
@@ -634,17 +655,25 @@ static fmt_load_instrument_func load_instrument_funcs[] = {
 
 void song_clear_sample(int n)
 {
+	if (n < 0 || n > MAX_SAMPLES)
+		return;
 	song_lock_audio();
 	csf_destroy_sample(current_song, n);
 	memset(current_song->samples + n, 0, sizeof(song_sample_t));
 	current_song->samples[n].c5speed = 8363;
 	current_song->samples[n].volume = 64 * 4;
 	current_song->samples[n].global_volume = 64;
+	steroid_fx_init_defaults(&current_song->samples[n].steroid_fx);
+	steroid_dsp_pool_reset_sample(current_song->steroid_dsp, (uint32_t)n);
 	song_unlock_audio();
+	if (n > 0)
+		stretch_engine_clear_cache();
 }
 
 void song_copy_sample(int n, song_sample_t *src)
 {
+	if (n < 0 || n > MAX_SAMPLES || !src)
+		return;
 	song_lock_audio();
 
 	csf_stop_sample(current_song, current_song->samples + n);
@@ -662,8 +691,14 @@ void song_copy_sample(int n, song_sample_t *src)
 		memcpy(current_song->samples[n].data, src->data, bytelength);
 		csf_adjust_sample_loop(current_song->samples + n);
 	}
+	steroid_dsp_pool_reset_sample(current_song->steroid_dsp, (uint32_t)n);
 
 	song_unlock_audio();
+	if (n > 0) {
+		stretch_engine_clear_cache();
+		if (steroid_fx_pitch_active(&current_song->samples[n]))
+			steroid_pitch_request(current_song, (uint32_t)n);
+	}
 }
 
 int song_load_instrument_ex(int target, const char *file, const char *libf, int n)
@@ -697,6 +732,8 @@ int song_load_instrument_ex(int target, const char *file, const char *libf, int 
 
 			csf_destroy_sample(current_song, j);
 			memset(current_song->samples + j, 0, sizeof(current_song->samples[j]));
+			steroid_fx_init_defaults(&current_song->samples[j].steroid_fx);
+			steroid_dsp_pool_reset_sample(current_song->steroid_dsp, (uint32_t)j);
 		}
 		/* now clear everything "empty" so we have extra slots */
 		for (int j = 1; j < MAX_SAMPLES; j++) {
@@ -749,6 +786,8 @@ int song_load_instrument_ex(int target, const char *file, const char *libf, int 
 		}
 
 		song_unlock_audio();
+		stretch_engine_clear_cache();
+		steroid_pitch_prewarm_song(current_song);
 		return 1;
 	}
 
@@ -768,6 +807,8 @@ int song_load_instrument_ex(int target, const char *file, const char *libf, int 
 
 	unslurp(&s);
 	song_unlock_audio();
+	if (r)
+		stretch_engine_clear_cache();
 
 	return r;
 }
@@ -848,6 +889,7 @@ int song_load_sample(int n, const char *file)
 	/* this was repeated multiple times in the sample loaders */
 	smp.volume = 64 * 4;
 	smp.global_volume = 64;
+	steroid_fx_init_defaults(&smp.steroid_fx);
 
 	for (load = load_sample_funcs; *load; load++) {
 		slurp_rewind(&s);
@@ -875,9 +917,13 @@ int song_load_sample(int n, const char *file)
 	}
 
 	memcpy(&(current_song->samples[n]), &smp, sizeof(song_sample_t));
+	steroid_dsp_pool_reset_sample(current_song->steroid_dsp, (uint32_t)n);
 	song_unlock_audio();
 
 	unslurp(&s);
+
+	if (n > 0)
+		stretch_engine_clear_cache();
 
 	return 1;
 }
@@ -1160,6 +1206,9 @@ int instrument_loader_sample(struct instrumentloader *ii, int slot)
 		song_sample_t *cur = (current_song->samples + x);
 		if (cur->data != NULL)
 			continue;
+
+		steroid_fx_init_defaults(&cur->steroid_fx);
+		steroid_dsp_pool_reset_sample(current_song->steroid_dsp, (uint32_t)x);
 
 		ii->expect_samples++;
 		ii->sample_map[slot] = x;

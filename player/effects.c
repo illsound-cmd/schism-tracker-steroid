@@ -36,6 +36,16 @@
 #include "bits.h" /* [l/r]shift_signed */
 
 #include "it.h" // needed for status.flags (UGH)
+#include "steroid.h"
+#include "steroid_dsp.h"
+
+static void csf_voice_clear_stretch(song_voice_t *chan)
+{
+	if (chan && chan->stretch_buf) {
+		stretch_buf_unref(chan->stretch_buf);
+		chan->stretch_buf = NULL;
+	}
+}
 
 /* --------------------------------------------------------------------------------------------------------- */
 /* note/freq conversion functions */
@@ -104,6 +114,7 @@ void fx_note_cut(song_t *csf, uint32_t nchan, SCHISM_UNUSED int clear_note)
 	chan->increment = csf_smp_pos(0,0);
 	chan->fadeout_volume = 0;
 	//chan->length = 0;
+	csf_voice_clear_stretch(chan);
 
 	if (chan->flags & CHN_ADLIB) {
 		//Do this only if really an adlib chan. Important!
@@ -147,21 +158,36 @@ void fx_key_off(song_t *csf, uint32_t nchan)
 		return;
 	if ((chan->flags & CHN_SUSTAINLOOP) && chan->ptr_sample) {
 		song_sample_t *psmp = chan->ptr_sample;
+		uint32_t smp_len = chan->stretch_buf ? chan->stretch_buf->length : psmp->length;
 		if (psmp->flags & CHN_LOOP) {
 			if (psmp->flags & CHN_PINGPONGLOOP)
 				chan->flags |= CHN_PINGPONGLOOP;
 			else
 				chan->flags &= ~(CHN_PINGPONGLOOP|CHN_PINGPONGFLAG);
 			chan->flags |= CHN_LOOP;
-			chan->length = psmp->length;
-			chan->loop_start = psmp->loop_start;
-			chan->loop_end = psmp->loop_end;
+			chan->length = smp_len;
+			if (chan->stretch_buf && psmp->length > 0) {
+				double scale = (double)smp_len / (double)psmp->length;
+				chan->loop_start = (uint32_t)llround((double)psmp->loop_start * scale);
+				chan->loop_end = (uint32_t)llround((double)psmp->loop_end * scale);
+				if (chan->loop_start >= smp_len)
+					chan->loop_start = smp_len ? (smp_len - 1) : 0;
+				if (chan->loop_end > smp_len)
+					chan->loop_end = smp_len;
+				if (chan->loop_end <= chan->loop_start) {
+					chan->loop_start = 0;
+					chan->loop_end = smp_len;
+				}
+			} else {
+				chan->loop_start = psmp->loop_start;
+				chan->loop_end = psmp->loop_end;
+			}
 			if (chan->length > chan->loop_end) chan->length = chan->loop_end;
 			if (csf_smp_pos_ge(chan->position, csf_smp_pos(chan->length, 0)))
 				chan->position = csf_smp_pos_add(csf_smp_pos_sub(chan->position, csf_smp_pos(chan->length, 0)), csf_smp_pos(chan->loop_start, 0));
 		} else {
 			chan->flags &= ~(CHN_LOOP|CHN_PINGPONGLOOP|CHN_PINGPONGFLAG);
-			chan->length = psmp->length;
+			chan->length = smp_len;
 		}
 	}
 	if (penv && penv->fadeout && (penv->flags & ENV_VOLLOOP))
@@ -1466,6 +1492,7 @@ void csf_instrument_change(song_t *csf, song_voice_t *chan, uint32_t instr, int 
 	}
 	chan->flags |= psmp->flags & CHN_SAMPLE_FLAGS;
 
+	csf_voice_clear_stretch(chan);
 	chan->ptr_sample = psmp;
 	chan->length = psmp->length;
 	chan->loop_start = psmp->loop_start;
@@ -1488,6 +1515,97 @@ void csf_instrument_change(song_t *csf, song_voice_t *chan, uint32_t instr, int 
 	    (int)psmp->length, chan->flags, psmp->flags);*/
 }
 
+
+static void csf_voice_apply_steroid_pitch(song_t *csf, song_voice_t *chan, int note)
+{
+	if (!csf || !chan || !chan->ptr_sample)
+		return;
+
+	ptrdiff_t smp_idx = chan->ptr_sample - csf->samples;
+	if (smp_idx < 1 || smp_idx >= MAX_SAMPLES)
+		return;
+
+	const song_sample_t *smp = chan->ptr_sample;
+	if (!steroid_fx_pitch_active(smp))
+		return;
+
+	stretch_buffer_t *buf = NULL;
+	if (csf->mix_flags & SNDMIX_DIRECTTODISK) {
+		buf = steroid_pitch_render_sync(csf, (uint32_t)smp_idx);
+	} else {
+		steroid_pitch_request(csf, (uint32_t)smp_idx);
+		buf = steroid_pitch_lookup(csf, (uint32_t)smp_idx);
+	}
+
+	if (!buf || !buf->pcm_data || buf->length == 0) {
+		if (buf)
+			stretch_buf_unref(buf);
+		return;
+	}
+
+	const steroid_sample_fx_t *fx = &smp->steroid_fx;
+
+	csf_voice_clear_stretch(chan);
+	chan->stretch_buf = buf; /* takes ownership of returned ref */
+	chan->current_sample_data = (signed char *)buf->pcm_data;
+	chan->length = buf->length;
+	chan->flags &= ~(CHN_16BIT | CHN_STEREO | CHN_LOOP | CHN_PINGPONGLOOP
+		| CHN_SUSTAINLOOP | CHN_PINGPONGSUSTAIN | CHN_PINGPONGFLAG);
+	chan->flags |= CHN_16BIT;
+	if (buf->channels == 2u)
+		chan->flags |= CHN_STEREO;
+
+	if (fx->pitch_wrap_loop) {
+		chan->flags |= CHN_LOOP;
+		chan->loop_start = 0;
+		chan->loop_end = buf->length;
+	} else if ((smp->flags & CHN_SUSTAINLOOP) && smp->length > 0 && smp->sustain_end > smp->sustain_start) {
+		double scale = (double)buf->length / (double)smp->length;
+		uint32_t ls = (uint32_t)llround((double)smp->sustain_start * scale);
+		uint32_t le = (uint32_t)llround((double)smp->sustain_end * scale);
+		if (ls >= buf->length)
+			ls = buf->length - 1;
+		if (le > buf->length)
+			le = buf->length;
+		if (le > ls) {
+			chan->flags |= CHN_LOOP | CHN_SUSTAINLOOP;
+			if (smp->flags & CHN_PINGPONGSUSTAIN)
+				chan->flags |= CHN_PINGPONGLOOP | CHN_PINGPONGSUSTAIN;
+			chan->loop_start = ls;
+			chan->loop_end = le;
+			chan->length = le;
+		} else {
+			chan->loop_start = 0;
+			chan->loop_end = buf->length;
+		}
+	} else if ((smp->flags & CHN_LOOP) && smp->length > 0 && smp->loop_end > smp->loop_start) {
+		double scale = (double)buf->length / (double)smp->length;
+		uint32_t ls = (uint32_t)llround((double)smp->loop_start * scale);
+		uint32_t le = (uint32_t)llround((double)smp->loop_end * scale);
+		if (ls >= buf->length)
+			ls = buf->length - 1;
+		if (le > buf->length)
+			le = buf->length;
+		if (le > ls) {
+			chan->flags |= CHN_LOOP;
+			if (smp->flags & CHN_PINGPONGLOOP)
+				chan->flags |= CHN_PINGPONGLOOP;
+			chan->loop_start = ls;
+			chan->loop_end = le;
+			chan->length = le;
+		} else {
+			chan->loop_start = 0;
+			chan->loop_end = buf->length;
+		}
+	} else {
+		chan->loop_start = 0;
+		chan->loop_end = buf->length;
+	}
+
+	chan->c5speed = buf->sample_rate;
+	chan->frequency = get_frequency_from_note(note, buf->sample_rate);
+	chan->position = csf_smp_pos(0, 0);
+}
 
 // have_inst is a hack to ignore the note-sample map when no instrument number is present
 void csf_note_change(song_t *csf, uint32_t nchan, int note, int porta, int retrig, int have_inst)
@@ -1556,6 +1674,7 @@ void csf_note_change(song_t *csf, uint32_t nchan, int note, int porta, int retri
 			chan->frequency = frequency;
 		}
 		if (!porta || !chan->length) {
+			csf_voice_clear_stretch(chan);
 			chan->ptr_sample = pins;
 			chan->current_sample_data = pins->data;
 			chan->length = pins->length;
@@ -1634,6 +1753,13 @@ void csf_note_change(song_t *csf, uint32_t nchan, int note, int porta, int retri
 			chan->vol_swing = chan->pan_swing = 0;
 		}
 	}
+
+	if (NOTE_IS_NOTE(note) && !porta && chan->ptr_sample
+		&& !(csf->mix_flags & SNDMIX_CALCLENGTH)
+		&& !(chan->flags & CHN_ADLIB)
+		&& steroid_fx_pitch_active(chan->ptr_sample)) {
+		csf_voice_apply_steroid_pitch(csf, chan, note);
+	}
 }
 
 
@@ -1701,8 +1827,10 @@ void csf_check_nna(song_t *csf, uint32_t nchan, uint32_t instr, int note, int fo
 			csf->last_moved_channel = n ? n : MAX_VOICES;
 		if (!n) return;
 		p = &csf->voices[n];
+		csf_voice_clear_stretch(p);
 		// Copy Channel
 		*p = *chan;
+		stretch_buf_ref(p->stretch_buf);
 		p->flags &= ~(CHN_VIBRATO|CHN_TREMOLO|CHN_PORTAMENTO);
 		p->panbrello_delta = 0;
 		p->tremolo_delta = 0;
@@ -1716,6 +1844,7 @@ void csf_check_nna(song_t *csf, uint32_t nchan, uint32_t instr, int note, int fo
 		chan->position = csf_smp_pos(0,0);
 		chan->rofs = chan->lofs = 0;
 		chan->left_volume = chan->right_volume = 0;
+		csf_voice_clear_stretch(chan);
 		if (chan->flags & CHN_ADLIB) {
 			//Do this only if really an adlib chan. Important!
 			OPL_NoteOff(csf, nchan);
@@ -1798,8 +1927,10 @@ void csf_check_nna(song_t *csf, uint32_t nchan, uint32_t instr, int note, int fo
 			csf->last_moved_channel = n ? n : MAX_VOICES;
 		if (n) {
 			p = &csf->voices[n];
+			csf_voice_clear_stretch(p);
 			// Copy Channel
 			*p = *chan;
+			stretch_buf_ref(p->stretch_buf);
 			p->flags &= ~(CHN_VIBRATO|CHN_TREMOLO|CHN_PORTAMENTO);
 			p->panbrello_delta = 0;
 			p->tremolo_delta = 0;
@@ -1825,6 +1956,7 @@ void csf_check_nna(song_t *csf, uint32_t nchan, uint32_t instr, int note, int fo
 			chan->length = 0;
 			chan->position = csf_smp_pos(0,0);
 			chan->rofs = chan->lofs = 0;
+			csf_voice_clear_stretch(chan);
 		}
 	}
 }

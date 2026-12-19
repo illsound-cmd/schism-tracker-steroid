@@ -250,4 +250,9 @@ TEST_FUNC(test_iff_chunk_peek_ex_middle)
 TEST_FUNC(test_iff_chunk_peek_ex_end_of_file)
 TEST_FUNC(test_iff_chunk_peek_ex_truncated)
 
+TEST_FUNC(test_steroid_it_stfx_roundtrip)
+TEST_FUNC(test_steroid_dsp_chain)
+TEST_FUNC(test_steroid_ui_and_input)
+TEST_FUNC(test_steroid_f3_preview)
+
 #undef TEST_FUNC

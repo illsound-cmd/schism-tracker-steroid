@@ -29,6 +29,8 @@
 #include "player/cmixer.h"
 #include "bits.h"
 #include "util.h"   // for CLAMP
+#include "steroid.h"
+#include "steroid_dsp.h"
 
 // For pingpong loops that work like most of Impulse Tracker's drivers
 // (including SB16, SBPro, and the disk writer) -- as well as XMPlay, use 1
@@ -433,7 +435,9 @@ static void mix_loop_state_update_lookahead_ptrs(struct mix_loop_state *mls, son
 	//   because otherwise we will add tons of branches.
 	// - Loop wraparound works pretty well in general, but not at the start of bidi samples.
 	// - The loop lookahead stuff might still fail for samples with backward loops.
-	mls->smp_ptr = channel->ptr_sample ? (int8_t *const)(channel->ptr_sample->data) : NULL;
+	mls->smp_ptr = channel->stretch_buf
+		? (int8_t *const)(channel->stretch_buf->pcm_data)
+		: (channel->ptr_sample ? (int8_t *const)(channel->ptr_sample->data) : NULL);
 	mls->lookahead_ptr = NULL;
 	mls->lookahead_start = (channel->loop_end < MAX_INTERPOLATION_LOOKAHEAD_BUFFER_SIZE)
 		? channel->loop_start
@@ -441,7 +445,7 @@ static void mix_loop_state_update_lookahead_ptrs(struct mix_loop_state *mls, son
 	// This shouldn't be necessary with interpolation disabled but with that conditional
 	// it causes weird precision loss within the sample, hence why I've removed it. This
 	// shouldn't be that heavy anyway :p
-	if (channel->ptr_sample && (channel->flags & CHN_LOOP)) {
+	if (!channel->stretch_buf && channel->ptr_sample && (channel->flags & CHN_LOOP)) {
 		song_sample_t *pins = channel->ptr_sample;
 
 		uint32_t lookahead_offset = (((channel->flags & CHN_SUSTAINLOOP) ? 7 : 3) * MAX_INTERPOLATION_LOOKAHEAD_BUFFER_SIZE)
@@ -724,7 +728,7 @@ uint32_t csf_create_stereo_mix(song_t *csf, uint32_t count)
 		int32_t nsamples;
 		int32_t *pbuffer;
 
-		if ((!channel->current_sample_data || !channel->ptr_sample /* HAX */)
+		if ((!channel->current_sample_data || (!channel->ptr_sample && !channel->stretch_buf) /* HAX */)
 			&& !channel->lofs
 			&& !channel->rofs)
 			continue;
@@ -755,14 +759,28 @@ uint32_t csf_create_stereo_mix(song_t *csf, uint32_t count)
 
 		nsamples = count;
 
+		int32_t master = (csf->voice_mix[nchan] < MAX_CHANNELS)
+			? (int32_t)csf->voice_mix[nchan]
+			: ((int32_t)channel->master_channel - 1);
+
 		if (csf->multi_write) {
-			int32_t master = (csf->voice_mix[nchan] < MAX_CHANNELS)
-				? csf->voice_mix[nchan]
-				: (channel->master_channel - 1);
+			if (master < 0 || master >= MAX_CHANNELS)
+				master = 0;
 			pbuffer = csf->multi_write[master].buffer;
 			csf->multi_write[master].used = 1;
 		} else {
 			pbuffer = csf->mix_buffer;
+		}
+
+		if (csf->steroid_dsp && channel->ptr_sample && !(channel->flags & CHN_ADLIB)) {
+			ptrdiff_t smp_idx = channel->ptr_sample - csf->samples;
+			if (smp_idx >= 1 && smp_idx < MAX_SAMPLES
+				&& steroid_fx_any_realtime_active(&channel->ptr_sample->steroid_fx)) {
+				int32_t *bus = steroid_dsp_acquire_bus(csf->steroid_dsp,
+					(uint32_t)smp_idx, count, master);
+				if (bus)
+					pbuffer = bus;
+			}
 		}
 
 		nchused++;
@@ -868,6 +886,9 @@ uint32_t csf_create_stereo_mix(song_t *csf, uint32_t count)
 
 		nchmixed += naddmix;
 	}
+
+	if (csf->steroid_dsp)
+		steroid_dsp_process_and_mix(csf, count);
 
 	GM_IncrementSongCounter(csf, count);
 

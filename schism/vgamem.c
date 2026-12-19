@@ -363,14 +363,16 @@ static const uint8_t uFFFD[] = {
 				bg2 = VGAMEM_HW_BG2(*bp); \
 			} else if (*bp & VGAMEM_FONT_OVERLAY) { \
 				/* raw pixel data, needs special code ;) */ \
-				*out++ = tc[ (q[0]|((mouseline[x] & 0x80)?15:0)) & 0xFF]; \
-				*out++ = tc[ (q[1]|((mouseline[x] & 0x40)?15:0)) & 0xFF]; \
-				*out++ = tc[ (q[2]|((mouseline[x] & 0x20)?15:0)) & 0xFF]; \
-				*out++ = tc[ (q[3]|((mouseline[x] & 0x10)?15:0)) & 0xFF]; \
-				*out++ = tc[ (q[4]|((mouseline[x] & 0x08)?15:0)) & 0xFF]; \
-				*out++ = tc[ (q[5]|((mouseline[x] & 0x04)?15:0)) & 0xFF]; \
-				*out++ = tc[ (q[6]|((mouseline[x] & 0x02)?15:0)) & 0xFF]; \
-				*out++ = tc[ (q[7]|((mouseline[x] & 0x01)?15:0)) & 0xFF]; \
+				const uint32_t ml = mouseline[x]; \
+				const uint32_t mm = mouseline_mask[x] ^ ml; \
+				*out++ = tc[(ml & 0x80) ? 15 : ((mm & 0x80) ? 0 : q[0])]; \
+				*out++ = tc[(ml & 0x40) ? 15 : ((mm & 0x40) ? 0 : q[1])]; \
+				*out++ = tc[(ml & 0x20) ? 15 : ((mm & 0x20) ? 0 : q[2])]; \
+				*out++ = tc[(ml & 0x10) ? 15 : ((mm & 0x10) ? 0 : q[3])]; \
+				*out++ = tc[(ml & 0x08) ? 15 : ((mm & 0x08) ? 0 : q[4])]; \
+				*out++ = tc[(ml & 0x04) ? 15 : ((mm & 0x04) ? 0 : q[5])]; \
+				*out++ = tc[(ml & 0x02) ? 15 : ((mm & 0x02) ? 0 : q[6])]; \
+				*out++ = tc[(ml & 0x01) ? 15 : ((mm & 0x01) ? 0 : q[7])]; \
 				continue; \
 			} else if (*bp & VGAMEM_FONT_UNICODE) { \
 				/* Any unicode character. */ \

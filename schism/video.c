@@ -35,6 +35,7 @@
 #include "vgamem.h"
 #include "mem.h"
 #include "palettes.h"
+#include "steroid_ui.h"
 
 #include "backend/video.h"
 
@@ -742,6 +743,51 @@ void video_colors_iterate(unsigned char palette[16][3], video_colors_callback_sp
 			rgb[j] = (int)palette[p][j] + (((int)(palette[p+1][j] - palette[p][j]) * (i & 0x1F)) / 0x20);
 
 		fun(i + 128, rgb);
+	}
+
+	/* extended Steroid UI palette indices (24..51) */
+	{
+		static const struct {
+			unsigned int idx;
+			unsigned char rgb[3];
+		} steroid_pal[] = {
+			{ STEROID_COL_PANEL_BG,     { 0xB4, 0x94, 0x78 } },
+			{ STEROID_COL_BEVEL_HI,     { 0xE8, 0xE8, 0xC8 } },
+			{ STEROID_COL_BEVEL_LO,     { 0x7C, 0x58, 0x44 } },
+			{ STEROID_COL_BEVEL_INNER,  { 0x98, 0x78, 0x60 } },
+			{ STEROID_COL_INK_DARK,     { 0x14, 0x10, 0x0C } },
+			{ STEROID_COL_INK_MUTED,    { 0x58, 0x44, 0x34 } },
+			{ STEROID_COL_KNOB_FACE,    { 0xC8, 0xAC, 0x8E } },
+			{ STEROID_COL_KNOB_HI,      { 0xEC, 0xDC, 0xC2 } },
+			{ STEROID_COL_KNOB_LO,      { 0x68, 0x4C, 0x38 } },
+			{ STEROID_COL_KNOB_RIM,     { 0x24, 0x18, 0x10 } },
+			{ STEROID_COL_KNOB_HOVER,   { 0xFC, 0xEC, 0xA8 } },
+			{ STEROID_COL_KNOB_NEEDLE,  { 0x14, 0x10, 0x0C } },
+			{ STEROID_COL_KNOB_TICK,    { 0x4A, 0x38, 0x2A } },
+			{ STEROID_COL_BYPASS_BG,    { 0x6E, 0x54, 0x42 } },
+			{ STEROID_COL_BYPASS_TXT,   { 0x9C, 0x84, 0x70 } },
+			{ STEROID_COL_LCD_BG,       { 0x08, 0x08, 0x08 } },
+			{ STEROID_COL_LCD_FOCUS,    { 0x18, 0x2C, 0x18 } },
+			{ STEROID_COL_VAL_GREEN,    { 0x44, 0xA4, 0x48 } },
+			{ STEROID_COL_VAL_CREAM,    { 0xEA, 0xE2, 0xC8 } },
+			{ STEROID_COL_BTN_BG,       { 0xA8, 0x88, 0x6C } },
+			{ STEROID_COL_BTN_HOVER,    { 0xC8, 0xA8, 0x88 } },
+			{ STEROID_COL_BTN_ACTIVE,   { 0xDC, 0xBC, 0x80 } },
+			{ STEROID_COL_SLIDER_BG,    { 0x9C, 0x7E, 0x64 } },
+			{ STEROID_COL_SLIDER_THUMB, { 0x18, 0x14, 0x10 } },
+			{ STEROID_COL_TIP_BG,       { 0x1C, 0x16, 0x12 } },
+			{ STEROID_COL_TIP_BORDER,   { 0xF0, 0xD8, 0x78 } },
+			{ STEROID_COL_TIP_TEXT,     { 0xEC, 0xE8, 0xB8 } },
+			{ STEROID_COL_LABEL_MICRO,  { 0xB0, 0x9C, 0x80 } },
+		};
+		for (size_t k = 0; k < ARRAY_SIZE(steroid_pal); k++) {
+			unsigned char rgb[3] = {
+				steroid_pal[k].rgb[0],
+				steroid_pal[k].rgb[1],
+				steroid_pal[k].rgb[2],
+			};
+			fun(steroid_pal[k].idx, rgb);
+		}
 	}
 }
 

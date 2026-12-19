@@ -33,6 +33,7 @@
 
 #include "player/sndfile.h"
 #include "midi.h"
+#include "steroid.h"
 
 /* --------------------------------------------------------------------- */
 
@@ -765,6 +766,8 @@ int fmt_it_load_song(song_t *song, slurp_t *fp, uint32_t lflags)
 //		return LOAD_FILE_ERROR;
 //	}
 
+	steroid_it_read_chunk((struct slurp *)(void *)fp, song);
+
 	return LOAD_SUCCESS;
 }
 
@@ -1099,6 +1102,9 @@ int fmt_it_save_song(disko_t *fp, song_t *song)
 		if (smp->flags & CHN_ADLIB)
 			warn |= (1 << WARN_ADLIB);
 	}
+
+	if (steroid_it_write_chunk(fp, song, (uint32_t)nsmp) < 0)
+		return SAVE_FILE_ERROR;
 
 	for (size_t i = 0; i < ARRAY_SIZE(it_warnings); i++)
 		if (warn & (1 << i))

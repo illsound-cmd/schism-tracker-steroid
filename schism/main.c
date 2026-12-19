@@ -56,6 +56,9 @@
 #include "cpu.h"
 #include "atomic.h"
 #include "ieee-float.h"
+#include "steroid.h"
+#include "steroid_dsp.h"
+#include "steroid_ui.h"
 
 #include "osdefs.h"
 
@@ -599,6 +602,11 @@ SCHISM_NORETURN static void event_loop(void)
 					kk.hx = 1;
 				}
 				kk.y = kk.fy / kk.ry;
+
+				if (se.type == SCHISM_MOUSEMOTION
+				    && status.current_page == PAGE_SAMPLE_LIST) {
+					steroid_ui_on_hover(kk.fx, kk.fy);
+				}
 
 				if (se.type == SCHISM_MOUSEWHEEL) {
 					handle_key(&kk);
@@ -1192,6 +1200,7 @@ void schism_exit(int x)
 
 	dmoz_quit();
 	audio_quit();
+	stretch_engine_quit();
 	clippy_quit();
 	events_quit();
 	localtime_r_quit();
@@ -1268,6 +1277,7 @@ int schism_main(int argc, char **argv)
 	SCHISM_RUNTIME_ASSERT(localtime_r_init(), "Failed to initialize localtime_r replacement!");
 
 	song_initialise();
+	stretch_engine_init();
 	cfg_load();
 
 	if (!clippy_init()) {
@@ -1409,6 +1419,15 @@ int schism_main(int argc, char **argv)
 			} else if (BITARRAY_ISSET(startup_flags, SF_PLAY)) {
 				song_start();
 				set_page(PAGE_INFO);
+			} else {
+				int open_f3 = 0;
+				for (int i = 1; i < MAX_SAMPLES; i++) {
+					if (!steroid_fx_is_default(&current_song->samples[i].steroid_fx)) {
+						open_f3 = 1;
+						break;
+					}
+				}
+				set_page(open_f3 ? PAGE_SAMPLE_LIST : PAGE_PATTERN_EDITOR);
 			}
 		}
 		free(initial_song);

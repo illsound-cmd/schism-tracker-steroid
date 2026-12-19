@@ -17,6 +17,7 @@
 
 #include "timer.h" // timer_ticks_t
 #include "fmopl.h" // OPL_CHANNELS
+#include "steroid.h"
 
 #define MOD_AMIGAC2             0x1AB
 #define MAX_SAMPLE_LENGTH       0x10000000 /* borrowed from OpenMPT; originally 16000000 */
@@ -457,6 +458,9 @@ struct song_smp_pos csf_smp_pos_muldiv(struct song_smp_pos v, uint32_t mul, uint
 
 /* ------------------------------------------------------------------------ */
 
+struct steroid_dsp_pool;
+struct stretch_buffer;
+
 typedef struct song_sample {
 	uint32_t length;
 	uint32_t loop_start;
@@ -480,6 +484,8 @@ typedef struct song_sample {
 
 	// This must be 12-bytes to work around a bug in some gcc4.2s (XXX why? what bug?)
 	unsigned char adlib_bytes[12];
+
+	steroid_sample_fx_t steroid_fx;
 } song_sample_t;
 
 typedef struct song_envelope {
@@ -620,6 +626,7 @@ typedef struct song_voice {
 	uint32_t row_voleffect, row_volparam;
 	uint32_t row_effect, row_param;
 	uint32_t active_macro, last_instrument;
+	struct stretch_buffer *stretch_buf;
 } song_voice_t;
 
 typedef struct song_channel {
@@ -863,6 +870,8 @@ typedef struct song {
 
 	// multi-write stuff -- NULL if no multi-write is in progress, else array of one struct per channel
 	struct multi_write *multi_write;
+
+	struct steroid_dsp_pool *steroid_dsp;
 } song_t;
 
 song_note_t *csf_allocate_pattern(uint32_t rows);

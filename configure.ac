@@ -338,6 +338,32 @@ fi
 AC_SUBST([UTF8PROC_CFLAGS])
 AC_SUBST([UTF8PROC_LIBS])
 
+dnl Rubber Band library (time-stretch / pitch-shift / formant preservation)
+PKG_CHECK_MODULES([RUBBERBAND], [rubberband], [rubberband_found=yes], [rubberband_found=no])
+if test "x$rubberband_found" = "xno"; then
+	saved_LIBS="$LIBS"
+	AC_CHECK_LIB([rubberband], [rubberband_new], [
+		rubberband_found=yes
+		RUBBERBAND_CFLAGS=""
+		RUBBERBAND_LIBS="-lrubberband"
+	], [
+		rubberband_found=no
+	], [-lstdc++ $LIBM])
+	LIBS="$saved_LIBS"
+fi
+if test "x$rubberband_found" = "xno"; then
+	AC_MSG_ERROR([*** Failed to find Rubber Band library (librubberband)])
+fi
+saved_CPPFLAGS="$CPPFLAGS"
+CPPFLAGS="$CPPFLAGS $RUBBERBAND_CFLAGS"
+AC_CHECK_HEADER([rubberband/rubberband-c.h], [], [
+	AC_MSG_ERROR([*** Failed to find <rubberband/rubberband-c.h>])
+])
+CPPFLAGS="$saved_CPPFLAGS"
+AC_SUBST([RUBBERBAND_CFLAGS])
+AC_SUBST([RUBBERBAND_LIBS])
+AC_DEFINE([HAVE_RUBBERBAND], [1], [Rubber Band library support])
+
 dnl Functions
 AC_CHECK_FUNCS(alloca strchr memmove strerror strtol strcasecmp strncasecmp strverscmp stricmp strnicmp _stricmp _strnicmp strcasestr asprintf vasprintf snprintf vsnprintf memcmp nice setenv unsetenv dup fnmatch mkstemp localtime_r umask execl posix_spawn fork waitid waitpid nanosleep usleep access getopt_long fdopen tzset putenv chmod posix_spawn_file_actions_addchdir posix_spawn_file_actions_addchdir_np sysconf mprotect)
 AM_CONDITIONAL([NEED_ASPRINTF], [test "x$ac_cv_func_asprintf" = "xno"])

@@ -29,6 +29,7 @@
 #include "player/snd_gm.h"
 #include "player/cmixer.h"
 #include "it.h"
+#include "steroid_dsp.h"
 
 #include "util.h" /* for clamp */
 
@@ -725,6 +726,12 @@ int32_t csf_init_player(song_t *csf, int reset)
 	return 1;
 }
 
+static struct {
+	const song_t *csf;
+	uint32_t drained;
+	int active;
+} g_tail_drain = { NULL, 0, 0 };
+
 uint32_t csf_read(song_t *csf, void * v_buffer, uint32_t bufsize)
 {
 	uint8_t * buffer = (uint8_t *)v_buffer;
@@ -752,31 +759,80 @@ uint32_t csf_read(song_t *csf, void * v_buffer, uint32_t bufsize)
 
 	bufleft = max;
 
-	if (csf->flags & SONG_ENDREACHED)
+	if (csf->flags & SONG_ENDREACHED) {
+		if (g_tail_drain.csf == csf) {
+			g_tail_drain.active = 0;
+			g_tail_drain.drained = 0;
+		}
 		bufleft = 0; // skip the loop
+	}
+
+	if (g_tail_drain.active && g_tail_drain.csf == csf
+		&& (!(csf->mix_flags & SNDMIX_DIRECTTODISK)
+			|| csf->process_order == (uint32_t)-1
+			|| csf->stop_at_order > -1)) {
+		g_tail_drain.active = 0;
+		g_tail_drain.drained = 0;
+	}
 
 	while (bufleft > 0) {
 		// Update Channel Data
 
 		if (!csf->buffer_count) {
-			if (!(csf->mix_flags & SNDMIX_DIRECTTODISK))
-				csf->buffer_count = bufleft;
-
-			if (!csf_read_note(csf)) {
-				csf->flags |= SONG_ENDREACHED;
-
-				if (csf->stop_at_order > -1)
-					return 0; /* faster */
-
-				if (bufleft == max)
+			if (g_tail_drain.active && g_tail_drain.csf == csf) {
+				uint32_t sr = csf->mix_frequency ? csf->mix_frequency : 44100u;
+				uint32_t max_drain = sr * 4u;
+				if (csf->steroid_dsp
+					&& steroid_dsp_has_active_tails(csf->steroid_dsp)
+					&& g_tail_drain.drained < max_drain) {
+					uint32_t rem = max_drain - g_tail_drain.drained;
+					uint32_t step = MIN(bufleft, MIN((uint32_t)MIXBUFFERSIZE, rem));
+					csf->buffer_count = step;
+					g_tail_drain.drained += step;
+					csf->num_voices = 0;
+				} else {
+					g_tail_drain.active = 0;
+					g_tail_drain.drained = 0;
+					csf->flags |= SONG_ENDREACHED;
+					csf->buffer_count = 0;
 					break;
-
+				}
+			} else {
 				if (!(csf->mix_flags & SNDMIX_DIRECTTODISK))
 					csf->buffer_count = bufleft;
-			}
 
-			if (!csf->buffer_count)
-				break;
+				if (!csf_read_note(csf)) {
+					if ((csf->mix_flags & SNDMIX_DIRECTTODISK)
+						&& csf->stop_at_order < 0
+						&& csf->steroid_dsp
+						&& steroid_dsp_has_active_tails(csf->steroid_dsp)) {
+						uint32_t sr = csf->mix_frequency ? csf->mix_frequency : 44100u;
+						uint32_t max_drain = sr * 4u;
+						uint32_t step = MIN(bufleft, MIN((uint32_t)MIXBUFFERSIZE, max_drain));
+						g_tail_drain.csf = csf;
+						g_tail_drain.active = 1;
+						g_tail_drain.drained = step;
+						csf->num_voices = 0;
+						csf->dry_rofs_vol = 0;
+						csf->dry_lofs_vol = 0;
+						csf->buffer_count = step;
+					} else {
+						csf->flags |= SONG_ENDREACHED;
+
+						if (csf->stop_at_order > -1)
+							return 0; /* faster */
+
+						if (bufleft == max)
+							break;
+
+						if (!(csf->mix_flags & SNDMIX_DIRECTTODISK))
+							csf->buffer_count = bufleft;
+					}
+				}
+
+				if (!csf->buffer_count)
+					break;
+			}
 		}
 
 		count = csf->buffer_count;
@@ -1115,9 +1171,15 @@ int32_t csf_read_note(song_t *csf)
 		chan->vu_meter = 0;
 
 		// Check for unused channel
-		if (cn >= MAX_CHANNELS)
-			if (!chan->length && !(chan->flags & CHN_ADLIB))
+		if (cn >= MAX_CHANNELS) {
+			if (!chan->length && !(chan->flags & CHN_ADLIB)) {
+				if (chan->stretch_buf) {
+					stretch_buf_unref(chan->stretch_buf);
+					chan->stretch_buf = NULL;
+				}
 				continue;
+			}
+		}
 
 		// Reset channel data
 		chan->increment = csf_smp_pos(0,0);
@@ -1258,8 +1320,13 @@ int32_t csf_read_note(song_t *csf)
 			chan->flags &= ~CHN_LOOP;
 
 		chan->right_volume_new = chan->left_volume_new = 0;
-		if (!(chan->length && !csf_smp_pos_equals_zero(chan->increment)))
+		if (!(chan->length && !csf_smp_pos_equals_zero(chan->increment))) {
 			chan->current_sample_data = NULL;
+			if (chan->stretch_buf) {
+				stretch_buf_unref(chan->stretch_buf);
+				chan->stretch_buf = NULL;
+			}
+		}
 
 		if (chan->current_sample_data) {
 			if (!rn_update_sample(csf, chan, cn, master_vol))

@@ -34,11 +34,18 @@
 #include "fmt.h" // for it_decompress8 / it_decompress16
 #include "mem.h"
 #include "player/cmixer.h"
+#include "steroid.h"
+#include "steroid_dsp.h"
 
 
 static void _csf_reset(song_t *csf)
 {
 	unsigned int i;
+
+	for (i = 0; i < MAX_VOICES; i++) {
+		stretch_buf_unref(csf->voices[i].stretch_buf);
+		csf->voices[i].stretch_buf = NULL;
+	}
 
 	csf->flags = 0;
 	csf->pan_separation = 128;
@@ -93,6 +100,8 @@ static void _csf_reset(song_t *csf)
 		csf->samples[i].c5speed = 8363;
 		csf->samples[i].volume = 64 * 4;
 		csf->samples[i].global_volume = 64;
+		if (i > 0)
+			steroid_fx_init_defaults(&csf->samples[i].steroid_fx);
 	}
 	for (i = 0; i < MAX_CHANNELS; i++) {
 		csf->channels[i].panning = 128;
@@ -125,6 +134,7 @@ song_t *csf_allocate(void)
 {
 	song_t *csf = mem_calloc(1, sizeof(song_t));
 	_csf_reset(csf);
+	csf->steroid_dsp = steroid_dsp_pool_create();
 	return csf;
 }
 
@@ -132,6 +142,10 @@ void csf_free(song_t *csf)
 {
 	if (csf) {
 		csf_destroy(csf);
+		if (csf->steroid_dsp) {
+			steroid_dsp_pool_destroy(csf->steroid_dsp);
+			csf->steroid_dsp = NULL;
+		}
 		free(csf);
 	}
 }
@@ -201,6 +215,9 @@ void csf_destroy(song_t *csf)
 			csf->instruments[i] = NULL;
 		}
 	}
+
+	if (csf->steroid_dsp)
+		steroid_dsp_pool_reset(csf->steroid_dsp);
 
 	_csf_reset(csf);
 }
@@ -482,6 +499,7 @@ static void set_current_pos_0(song_t *csf)
 {
 	song_voice_t *v = csf->voices;
 	for (uint32_t i = 0; i < MAX_VOICES; i++, v++) {
+		stretch_buf_unref(v->stretch_buf);
 		memset(v, 0, sizeof(*v));
 		v->note = v->new_note = 1;
 		v->cutoff = 0x7F;
@@ -498,6 +516,9 @@ static void set_current_pos_0(song_t *csf)
 	csf->current_global_volume = csf->initial_global_volume;
 	csf->current_speed = csf->initial_speed;
 	csf->current_tempo = csf->initial_tempo;
+
+	if (csf->steroid_dsp)
+		steroid_dsp_pool_reset(csf->steroid_dsp);
 }
 
 
@@ -1451,7 +1472,13 @@ void csf_stop_sample(song_t *csf, song_sample_t *smp)
 {
 	song_voice_t *v = csf->voices;
 
-	if (!smp->data)
+	if (csf && smp && csf->steroid_dsp) {
+		ptrdiff_t idx = smp - csf->samples;
+		if (idx >= 1 && idx < MAX_SAMPLES)
+			steroid_dsp_pool_reset_sample(csf->steroid_dsp, (uint32_t)idx);
+	}
+
+	if (!smp || !smp->data)
 		return;
 	for (int i = 0; i < MAX_VOICES; i++, v++) {
 		if (v->ptr_sample == smp || v->current_sample_data == smp->data) {
@@ -1468,6 +1495,10 @@ void csf_stop_sample(song_t *csf, song_sample_t *smp)
 			v->current_sample_data = NULL;
 			v->ptr_sample = NULL;
 			v->ptr_instrument = NULL;
+			if (v->stretch_buf) {
+				stretch_buf_unref(v->stretch_buf);
+				v->stretch_buf = NULL;
+			}
 			v->left_volume = v->right_volume = 0;
 			v->left_volume_new = v->right_volume_new = 0;
 			v->left_ramp = v->right_ramp = 0;
@@ -1949,6 +1980,9 @@ uint32_t csf_get_length(song_t *csf)
 
 	/* copy the contents */
 	memcpy(csfcopy, csf, sizeof(*csf));
+	csfcopy->steroid_dsp = NULL;
+	for (uint32_t i = 0; i < MAX_VOICES; i++)
+		csfcopy->voices[i].stretch_buf = NULL;
 
 	/* no expensive MIDI stuff */
 	csf_init_midi(csfcopy, NULL);
@@ -2108,6 +2142,41 @@ void csf_update_playing_sample(song_t *csf, int s_changed)
 			if (s != s_changed) continue;
 
 			inst = channel->ptr_sample;
+			if (channel->stretch_buf) {
+				uint32_t blen = channel->stretch_buf->length;
+				if (inst->steroid_fx.pitch_wrap_loop) {
+					channel->loop_start = 0;
+					channel->loop_end = blen;
+					channel->length = blen;
+					channel->flags = (channel->flags & ~(CHN_PINGPONGSUSTAIN | CHN_PINGPONGLOOP | CHN_PINGPONGFLAG | CHN_SUSTAINLOOP)) | CHN_LOOP;
+				} else if (inst->length > 0 && blen > 0) {
+					double scale = (double)blen / (double)inst->length;
+					if (inst->flags & (CHN_PINGPONGSUSTAIN | CHN_SUSTAINLOOP)) {
+						channel->loop_start = (uint32_t)llround((double)inst->sustain_start * scale);
+						channel->loop_end = (uint32_t)llround((double)inst->sustain_end * scale);
+					} else if (inst->flags & (CHN_PINGPONGFLAG | CHN_PINGPONGLOOP | CHN_LOOP)) {
+						channel->loop_start = (uint32_t)llround((double)inst->loop_start * scale);
+						channel->loop_end = (uint32_t)llround((double)inst->loop_end * scale);
+					}
+					if (channel->loop_start >= blen)
+						channel->loop_start = blen - 1;
+					if (channel->loop_end > blen)
+						channel->loop_end = blen;
+					if (inst->flags & (CHN_PINGPONGSUSTAIN | CHN_SUSTAINLOOP | CHN_PINGPONGFLAG | CHN_PINGPONGLOOP | CHN_LOOP)) {
+						if (channel->loop_end <= channel->loop_start) {
+							channel->loop_start = 0;
+							channel->loop_end = blen;
+						}
+						channel->length = channel->loop_end;
+					} else {
+						channel->length = blen;
+					}
+					channel->flags &= ~(CHN_PINGPONGSUSTAIN | CHN_PINGPONGLOOP | CHN_PINGPONGFLAG | CHN_SUSTAINLOOP | CHN_LOOP);
+					channel->flags |= inst->flags & (CHN_PINGPONGSUSTAIN | CHN_PINGPONGLOOP | CHN_PINGPONGFLAG | CHN_SUSTAINLOOP | CHN_LOOP);
+				}
+				channel->instrument_volume = inst->global_volume;
+				continue;
+			}
 			if (inst->flags & (CHN_PINGPONGSUSTAIN|CHN_SUSTAINLOOP)) {
 				channel->loop_start = inst->sustain_start;
 				channel->loop_end = inst->sustain_end;
