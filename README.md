@@ -2,6 +2,8 @@
 
 ![Schism Tracker Steroid — F3 DSP Rack Breakdown](docs/schism_tracker_steroid_breakdown.jpeg)
 
+> **Windows x64 Portable Build:** [Download `Schism_Tracker_Steroid_Win64.zip`](https://github.com/illsound-cmd/schism-tracker-steroid/raw/win64-release/Schism_Tracker_Steroid_Win64.zip) (ready-to-run `schism_tracker_steroid.exe`, `SDL2.dll`, and `demos/steroid_demo.it`).
+
 A fork of [Schism Tracker](https://schismtracker.org/) featuring a hardware-inspired, per-sample **DSP Effects & Pitch/Time Rack** right inside the **Sample List (`F3`)** screen—combining a 3-band **EQ**, a Variable-Mu **DB** compressor, non-destructive **Rubber Band R3** **Pitch Shift**, **Old Functions**, and stereo **Echo & Reverb**—while keeping 100% of Impulse Tracker / Schism Tracker's classic keyboard workflow and `.it` module compatibility intact.
 
 ## Features
